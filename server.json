@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.madprodworks-coder/staticx-mcp-server",
+  "description": "Deploy and operate versioned StaticX static sites with scoped API tokens.",
+  "version": "1.0.0",
+  "repository": {
+    "url": "https://github.com/madprodworks-coder/staticx-mcp-server",
+    "source": "github"
+  },
+  "websiteUrl": "https://staticx.site/documentation/mcp",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "staticx-mcp-server",
+      "version": "1.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "STATICX_API_TOKEN",
+          "description": "Scoped StaticX API token.",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "STATICX_API_BASE_URL",
+          "description": "StaticX API base URL.",
+          "default": "https://staticx.site/api/v1",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STATICX_PROJECT_ID",
+          "description": "Optional default StaticX site ID.",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}

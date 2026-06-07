@@ -1,0 +1,49 @@
+{
+  "name": "staticx-mcp-server",
+  "version": "1.0.0",
+  "mcpName": "io.github.madprodworks-coder/staticx-mcp-server",
+  "description": "Official API-token-first MCP server for deploying and operating StaticX static sites.",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/madprodworks-coder/staticx-mcp-server.git"
+  },
+  "homepage": "https://staticx.site/documentation/mcp",
+  "bugs": {
+    "url": "https://github.com/madprodworks-coder/staticx-mcp-server/issues"
+  },
+  "bin": {
+    "staticx-mcp-server": "./bin/staticx-mcp-server.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE",
+    "server.json"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "keywords": [
+    "staticx",
+    "mcp",
+    "model-context-protocol",
+    "ai-agent",
+    "static-sites",
+    "deployment"
+  ],
+  "license": "MIT",
+  "author": "StaticX",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.4.3"
+  }
+}
