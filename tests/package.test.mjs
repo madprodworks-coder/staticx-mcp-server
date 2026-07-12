@@ -8,7 +8,8 @@ test('package exposes the StaticX MCP binary', async () => {
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 
   assert.equal(packageJson.name, 'staticx-mcp-server');
-  assert.equal(packageJson.version, '1.0.0');
+  // Shape, not value: a hard-coded version string breaks every release bump.
+  assert.match(packageJson.version, /^\d+\.\d+\.\d+$/);
   assert.equal(packageJson.license, 'MIT');
   assert.equal(packageJson.bin['staticx-mcp-server'], './bin/staticx-mcp-server.mjs');
 });
@@ -18,6 +19,7 @@ test('server source uses the public StaticX contract only', async () => {
 
   assert.match(source, /STATICX_API_TOKEN/);
   assert.match(source, /staticx_deploy_zip/);
+  assert.match(source, /imports\/status/);
   assert.match(source, /ROLLBACK <deployment_id>/);
   assert.match(source, /DELETE <deployment_id>/);
   assert.match(source, /127\.0\.0\.1/);

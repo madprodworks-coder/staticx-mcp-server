@@ -9,7 +9,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import * as z from 'zod/v4';
 
-const SERVER_VERSION = '1.0.0';
+const SERVER_VERSION = '1.1.2';
 const DEFAULT_API_BASE_URL = 'https://staticx.site/api/v1';
 const DEFAULT_HTTP_PORT = 3100;
 const requestToken = new AsyncLocalStorage();
@@ -124,6 +124,110 @@ async function jsonRequest(path, method, body = {}) {
   });
 }
 
+const DEPLOY_POLL_INTERVAL_MS = 5_000;
+const DEPLOY_POLL_TIMEOUT_MS = 15 * 60 * 1000;
+const IMPORT_POLL_INTERVAL_MS = 2_000;
+const IMPORT_POLL_TIMEOUT_MS = 15 * 60 * 1000;
+
+function deployPollIntervalMs() {
+  const value = Number.parseInt(process.env.STATICX_DEPLOY_POLL_INTERVAL_MS || '', 10);
+
+  return Number.isFinite(value) && value > 0 ? value : DEPLOY_POLL_INTERVAL_MS;
+}
+
+function deployPollTimeoutMs() {
+  const value = Number.parseInt(process.env.STATICX_DEPLOY_POLL_TIMEOUT_MS || '', 10);
+
+  return Number.isFinite(value) && value > 0 ? value : DEPLOY_POLL_TIMEOUT_MS;
+}
+
+function importPollIntervalMs() {
+  const value = Number.parseInt(process.env.STATICX_IMPORT_POLL_INTERVAL_MS || '', 10);
+
+  return Number.isFinite(value) && value > 0 ? value : IMPORT_POLL_INTERVAL_MS;
+}
+
+function importPollTimeoutMs() {
+  const value = Number.parseInt(process.env.STATICX_IMPORT_POLL_TIMEOUT_MS || '', 10);
+
+  return Number.isFinite(value) && value > 0 ? value : IMPORT_POLL_TIMEOUT_MS;
+}
+
+/**
+ * Large ZIP imports are queued by StaticX so API requests do not time out while
+ * archives are extracted and copied into storage. If the upload response says
+ * `queued`, wait until the import completes before an agent deploys or reports
+ * the workspace as ready.
+ */
+async function waitForImport(projectId, upload) {
+  if (upload?.status !== 'queued') {
+    return null;
+  }
+
+  const intervalMs = importPollIntervalMs();
+  const timeoutMs = importPollTimeoutMs();
+  const startedAt = Date.now();
+  let current = upload;
+
+  while (!['completed', 'failed', 'stalled'].includes(current?.state)) {
+    if (Date.now() - startedAt >= timeoutMs) {
+      throw new Error(`ZIP import is still ${current?.state || 'running'} after ${Math.round(timeoutMs / 60000)} minutes. Check staticx_get_logs before retrying.`);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+
+    const response = await apiRequest(`/projects/${encodeURIComponent(String(projectId))}/imports/status`);
+    current = response?.data ?? current;
+  }
+
+  if (current?.state === 'failed') {
+    throw new Error(current?.message || current?.reason || 'ZIP import failed.');
+  }
+
+  if (current?.state === 'stalled') {
+    throw new Error(current?.message || 'ZIP import is taking longer than expected. Check staticx_get_logs before publishing.');
+  }
+
+  return current;
+}
+
+/**
+ * POST /projects/{id}/deployments is asynchronous: it returns the deployment in
+ * `running` status while the publish finishes in the background. Poll the
+ * deployment every 5 seconds until it reaches `succeeded`/`failed` or 15
+ * minutes pass, then return the final deployment payload. Throws on
+ * failure/timeout so the tool reports an actionable error.
+ */
+async function waitForDeployment(projectId, deployment) {
+  const deploymentId = deployment?.id;
+
+  if (!deploymentId) {
+    return deployment;
+  }
+
+  const intervalMs = deployPollIntervalMs();
+  const timeoutMs = deployPollTimeoutMs();
+  const startedAt = Date.now();
+  let current = deployment;
+
+  while (current?.status !== 'succeeded' && current?.status !== 'failed') {
+    if (Date.now() - startedAt >= timeoutMs) {
+      throw new Error(`Deployment ${deploymentId} is still ${current?.status || 'running'} after ${Math.round(timeoutMs / 60000)} minutes. Check staticx_list_deployments before retrying.`);
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+
+    const response = await apiRequest(`/projects/${encodeURIComponent(String(projectId))}/deployments/${encodeURIComponent(String(deploymentId))}`);
+    current = response?.data ?? current;
+  }
+
+  if (current?.status === 'failed') {
+    throw new Error(current?.message || `Deployment ${deploymentId} failed. Check the project logs with staticx_get_logs.`);
+  }
+
+  return current;
+}
+
 async function zipBlob(zipPath) {
   const fileStat = await stat(zipPath);
 
@@ -160,9 +264,21 @@ function textOnly(text) {
   };
 }
 
+// Actionable guidance per SpeedyIndex error_code so an agent understands what to
+// do. The API key is never shown. error_code vocabulary matches the v1 contract.
+const INDEXING_ERROR_GUIDANCE = {
+  no_key: 'No SpeedyIndex key connected. Ask the user to add one in StaticX Settings > Indexing (stored encrypted). Do not retry until a key exists.',
+  insufficient_balance: 'Not enough SpeedyIndex credits. Ask the user to top up their balance, then retry. Do not retry blindly.',
+  rate_limited: 'Rate limited by SpeedyIndex. Wait a moment and retry.',
+  engine_unsupported: 'Unsupported engine or task type for SpeedyIndex (for example, Bing is check-only). Use a supported engine/type.',
+  server: 'SpeedyIndex request failed upstream. Wait a moment and retry.',
+};
+
 function errorResult(error) {
   const payload = error instanceof StaticxApiError ? error.payload : null;
   const status = error instanceof StaticxApiError ? error.status : null;
+  const errorCode = payload && typeof payload === 'object' ? payload.error_code : undefined;
+  const guidance = errorCode ? INDEXING_ERROR_GUIDANCE[errorCode] : undefined;
 
   return {
     isError: true,
@@ -172,6 +288,8 @@ function errorResult(error) {
         text: JSON.stringify({
           message: error?.message || 'StaticX MCP tool failed.',
           status,
+          error_code: errorCode ?? null,
+          guidance: guidance ?? null,
           payload,
         }, null, 2),
       },
@@ -205,14 +323,34 @@ function agentGuideText() {
     '- Explain the intended change before using a write tool.',
     '- Ask for explicit user confirmation before rollback or deletion.',
     '- Prefer a site-scoped, short-lived token for one-site jobs.',
+    '- Stop on `PLAN_QUOTA_EXCEEDED` and return the exact API message. Do not retry blindly or bypass plan limits.',
+    '- Respect the site deployment mode. `versioned_history` creates rollback releases; `baseline_only` updates one analytics-ready release.',
+    '- Generated subdomain suffix changes are dashboard-only in Site Settings > Domain.',
+    '',
+    'Plan limits:',
+    '- Free: 1 site, 500 MB storage, 500 MB max upload, 1,000 form entries, 1 team seat, last 5 rollback versions.',
+    '- Plus: 15 sites, 10 GB storage, 50 GB max upload, 20,000 form entries, 5 team seats, last 10 rollback versions.',
+    '- Pro: 100 sites, 20 GB storage, 50 GB max upload, 100,000 form entries, 10 team seats, last 50 rollback versions.',
+    '- Agency: custom sites, storage, form entries, seats, and rollback history, with 50 GB max upload.',
     '',
     'Recommended deployment flow:',
     '1. Build the website locally.',
     '2. Confirm the build output contains `index.html` or `index.htm` plus `404.html` at the root.',
     '3. Zip the build output so those required files are at the archive root.',
-    '4. Call `staticx_deploy_zip` with the ZIP path and project ID.',
-    '5. If the user wants a custom domain, call `staticx_connect_custom_domain` and return the DNS record to create.',
-    '6. Return the live URL, custom domain status, or the exact MCP/API error.',
+    '4. Call `staticx_deploy_zip` with the ZIP path and project ID. The tool waits for queued ZIP import completion before publishing.',
+    '5. If the user asks to avoid version history, pass `versioning_enabled: false` so StaticX updates the baseline release only.',
+    '6. If the user wants a custom domain, call `staticx_connect_custom_domain` and return the manual DNS record to create.',
+    '7. If the user asks for DNS Connect, explain that browser approval is required in the StaticX dashboard.',
+    '8. If the user asks to move a generated subdomain onto an account publishing domain, direct them to Site Settings > Domain.',
+    '9. Return the live URL, deployment mode, custom domain status, or the exact MCP/API error.',
+    '',
+    'SpeedyIndex indexing tools:',
+    '- `staticx_indexing_balance` reads token/indexer/checker balance.',
+    '- `staticx_indexing_pages` lists the inventory (engine google|yandex|bing, status incl. all).',
+    '- `staticx_indexing_submit` submits URLs (omit urls for the sitemap diff). bing is check-only.',
+    '- `staticx_indexing_check` checks index status (omit urls for the whole inventory).',
+    '- `staticx_indexing_tasks` / `staticx_indexing_task` read tasks and per-URL reports.',
+    '- On error, read error_code: no_key (connect a key in Settings > Indexing), insufficient_balance (top up credits), rate_limited (wait/retry), engine_unsupported (use a supported engine/type). Never print the key.',
     '',
     'The MCP server does not call engine classes directly. It uses the same API contract as external tools.',
   ].join('\n');
@@ -272,10 +410,13 @@ function createServer() {
           '1. Build the project locally.',
           '2. Confirm the build output contains index.html or index.htm plus 404.html at the root.',
           '3. Zip the contents of the build output directory so those required files stay at the ZIP root.',
-          '4. Call staticx_deploy_zip with the project_id and zip_path.',
-          '5. If a custom domain is requested, call staticx_connect_custom_domain with domain_name.',
-          '6. Check deployment status and logs if the deploy fails.',
-          '7. Return the live URL, custom domain DNS record, or the exact API error message.',
+          '4. Call staticx_deploy_zip with the project_id and zip_path. It waits for ZIP import completion before publishing.',
+          '5. If a custom domain is requested, call staticx_connect_custom_domain with domain_name and return the manual DNS record.',
+          '6. If DNS Connect is requested, explain that the domain owner must approve it in the StaticX dashboard.',
+          '7. If a generated subdomain should use an account publishing domain, tell the user to save it from Site Settings > Domain.',
+          '8. Check deployment status and logs if the deploy fails.',
+          '9. If the API returns PLAN_QUOTA_EXCEEDED, stop and return the exact quota message.',
+          '10. Return the live URL, custom domain DNS record, or the exact API error message.',
         ].join('\n'),
       },
     },
@@ -365,7 +506,7 @@ server.registerTool('staticx_get_project', {
 
 server.registerTool('staticx_connect_custom_domain', {
   title: 'Connect custom domain',
-  description: 'Move a project to a custom domain and return the one DNS record the user must create.',
+  description: 'Start manual custom domain setup and return the one DNS record the user must create.',
   inputSchema: {
     project_id: z.union([z.string(), z.number()]).optional().describe('Project ID. Uses STATICX_PROJECT_ID when omitted.'),
     domain_name: z.string().min(1).max(253).describe('Custom domain, for example app.example.com.'),
@@ -398,11 +539,12 @@ server.registerTool('staticx_get_custom_domain_status', {
 
 server.registerTool('staticx_create_project', {
   title: 'Create site',
-  description: 'Create an empty StaticX site. Upload files or deploy a ZIP afterwards.',
+  description: 'Create an empty StaticX site. Upload files or deploy a ZIP afterwards. Pass versioning_enabled=false when the user wants one baseline release from the start.',
   inputSchema: {
     name: z.string().max(255).optional().describe('Optional project display name.'),
     description: z.string().max(1000).optional().describe('Optional project description.'),
     workspace_id: z.number().int().positive().optional().describe('Optional workspace ID.'),
+    versioning_enabled: z.boolean().optional().describe('Optional initial deployment history setting. true creates rollback-ready history; false keeps one analytics-ready baseline release.'),
   },
   annotations: {
     readOnlyHint: false,
@@ -413,7 +555,7 @@ server.registerTool('staticx_create_project', {
 
 server.registerTool('staticx_upload_zip', {
   title: 'Upload ZIP',
-  description: 'Upload a built static site ZIP into a project workspace. The ZIP root should contain index.html or index.htm plus 404.html.',
+  description: 'Upload a built static site ZIP into a project workspace, then wait for the queued import to finish. The ZIP root should contain index.html or index.htm plus 404.html.',
   inputSchema: {
     project_id: z.union([z.string(), z.number()]).optional().describe('Project ID. Uses STATICX_PROJECT_ID when omitted.'),
     zip_path: z.string().min(1).describe('Absolute or current-working-directory-relative path to the ZIP file.'),
@@ -426,6 +568,7 @@ server.registerTool('staticx_upload_zip', {
     openWorldHint: true,
   },
 }, tool(async (args) => {
+  const projectId = resolveProjectId(args);
   const form = new FormData();
   form.set('mode', 'zip');
   form.set('overwrite_confirmed', args.overwrite_confirmed === false ? '0' : '1');
@@ -436,10 +579,16 @@ server.registerTool('staticx_upload_zip', {
 
   form.set('archive', await zipBlob(args.zip_path), basename(args.zip_path));
 
-  return textResult('ZIP uploaded', await apiRequest(`/projects/${resolveProjectId(args)}/files`, {
+  const upload = await apiRequest(`/projects/${projectId}/files`, {
     method: 'POST',
     body: form,
-  }));
+  });
+  const importStatus = await waitForImport(projectId, upload?.data ?? null);
+
+  return textResult('ZIP import completed', {
+    upload,
+    import: importStatus,
+  });
 }));
 
 server.registerTool('staticx_import_url', {
@@ -472,23 +621,35 @@ server.registerTool('staticx_import_url', {
 
 server.registerTool('staticx_deploy_project', {
   title: 'Deploy project',
-  description: 'Publish a project.',
+  description: 'Publish a project. By default this follows the site deployment history setting. Pass versioning_enabled=false to update one baseline release instead of creating new rollback history.',
   inputSchema: {
     project_id: z.union([z.string(), z.number()]).optional().describe('Project ID. Uses STATICX_PROJECT_ID when omitted.'),
+    versioning_enabled: z.boolean().optional().describe('Optional persistent site setting applied before publish. true creates versioned history; false updates one baseline release for analytics/forms without growing history.'),
   },
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
     openWorldHint: true,
   },
-}, tool(async (args) => textResult('Deployment completed', await jsonRequest(
-  `/projects/${resolveProjectId(args)}/deployments`,
-  'POST',
-))));
+}, tool(async (args) => {
+  const projectId = resolveProjectId(args);
+  const created = await jsonRequest(
+    `/projects/${projectId}/deployments`,
+    'POST',
+    args.versioning_enabled === undefined ? {} : { versioning_enabled: args.versioning_enabled },
+  );
+
+  // The POST is asynchronous (returns status `running`); wait for the final
+  // status before reporting success so agents never treat an unfinished
+  // publish as live.
+  const deployment = await waitForDeployment(projectId, created?.data ?? null);
+
+  return textResult('Deployment completed', { ...created, data: deployment ?? created?.data ?? null });
+}));
 
 server.registerTool('staticx_list_deployments', {
   title: 'List deployments',
-  description: 'List published deployment versions for a project.',
+  description: 'List published releases for a project. Sites in baseline_only mode keep one active release; sites in versioned_history mode keep rollback versions.',
   inputSchema: {
     project_id: z.union([z.string(), z.number()]).optional().describe('Project ID. Uses STATICX_PROJECT_ID when omitted.'),
   },
@@ -575,6 +736,7 @@ server.registerTool('staticx_deploy_zip', {
     zip_path: z.string().min(1).describe('Path to ZIP file whose root contains index.html or index.htm plus 404.html.'),
     path: z.string().optional().describe('Optional workspace path. Usually leave empty for project root.'),
     overwrite_confirmed: z.boolean().default(true).describe('Confirm overwriting existing files.'),
+    versioning_enabled: z.boolean().optional().describe('Optional persistent site setting applied before publish. true creates versioned history; false updates one baseline release for analytics/forms without growing history.'),
   },
   annotations: {
     readOnlyHint: false,
@@ -597,14 +759,25 @@ server.registerTool('staticx_deploy_zip', {
     method: 'POST',
     body: form,
   });
-  const deployment = await jsonRequest(`/projects/${projectId}/deployments`, 'POST');
+  const importStatus = await waitForImport(projectId, upload?.data ?? null);
+  const created = await jsonRequest(
+    `/projects/${projectId}/deployments`,
+    'POST',
+    args.versioning_enabled === undefined ? {} : { versioning_enabled: args.versioning_enabled },
+  );
+
+  // The POST is asynchronous (returns status `running`); wait for the final
+  // status before reporting the deploy as done.
+  const finalDeployment = await waitForDeployment(projectId, created?.data ?? null);
+
   const project = await apiRequest(`/projects/${projectId}`);
   const deployments = await apiRequest(`/projects/${projectId}/deployments`);
   const logs = await apiRequest(`/projects/${projectId}/logs`);
 
   return textResult('ZIP deployed end to end', {
     upload,
-    deployment,
+    import: importStatus,
+    deployment: { ...created, data: finalDeployment ?? created?.data ?? null },
     project,
     deployments,
     logs,
@@ -634,6 +807,139 @@ server.registerTool('staticx_set_environment_variables', {
       is_secret: true,
     })),
   },
+))));
+
+server.registerTool('staticx_indexing_balance', {
+  title: 'SpeedyIndex balance',
+  description: 'Read the connected SpeedyIndex token, indexer, and checker balance. The account-wide key is resolved server-side and never exposed. Errors carry an error_code (no_key, insufficient_balance, rate_limited, engine_unsupported, server).',
+  inputSchema: {},
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: true,
+  },
+}, tool(async () => textResult('SpeedyIndex balance', await apiRequest('/indexing/balance'))));
+
+server.registerTool('staticx_indexing_pages', {
+  title: 'List indexing pages',
+  description: 'List the indexing inventory with rows, metrics, trend, and pagination. Defaults: engine=google, status=unchecked. Use status=not_requested for pages never submitted to the indexer and status=all to include every state.',
+  inputSchema: {
+    engine: z.enum(['google', 'yandex', 'bing']).default('google').describe('Search engine. google and yandex support submit + check; bing is check-only.'),
+    status: z.enum(['unchecked', 'indexed', 'not_indexed', 'pending', 'error', 'requested', 'not_requested', 'all']).default('unchecked').describe('Status filter. Use not_requested for pages never submitted to the indexer and all to include every state.'),
+    site: z.union([z.string(), z.number()]).optional().describe('Optional site/project ID filter.'),
+    workspace: z.union([z.string(), z.number()]).optional().describe('Optional workspace ID filter.'),
+    page: z.number().int().positive().optional().describe('Page number for pagination (per_page is 25).'),
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: true,
+  },
+}, tool(async (args) => {
+  const params = new URLSearchParams();
+  params.set('engine', args.engine || 'google');
+  params.set('status', args.status || 'unchecked');
+
+  if (args.site !== undefined) {
+    params.set('site', String(args.site));
+  }
+
+  if (args.workspace !== undefined) {
+    params.set('workspace', String(args.workspace));
+  }
+
+  if (args.page !== undefined) {
+    params.set('page', String(args.page));
+  }
+
+  return textResult('Indexing pages', await apiRequest(`/indexing/pages?${params.toString()}`));
+}));
+
+server.registerTool('staticx_indexing_submit', {
+  title: 'Submit URLs for indexing',
+  description: 'Submit URLs to SpeedyIndex for indexing for one project. Omit urls to submit the sitemap diff. bing is check-only, so type=indexer with engine=bing returns engine_unsupported.',
+  inputSchema: {
+    project_id: z.union([z.string(), z.number()]).optional().describe('Project ID. Uses STATICX_PROJECT_ID when omitted.'),
+    engine: z.enum(['google', 'yandex', 'bing']).default('google').describe('Search engine. bing is check-only and cannot index.'),
+    type: z.enum(['indexer', 'checker']).default('indexer').describe('Task type. indexer submits for indexing; checker verifies index status.'),
+    urls: z.array(z.string()).optional().describe('Optional list of URLs. Omit to submit the sitemap diff.'),
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: true,
+  },
+}, tool(async (args) => {
+  const body = {
+    engine: args.engine || 'google',
+    type: args.type || 'indexer',
+  };
+
+  if (Array.isArray(args.urls) && args.urls.length > 0) {
+    body.urls = args.urls;
+  }
+
+  return textResult('Indexing submission queued', await jsonRequest(
+    `/projects/${resolveProjectId(args)}/indexing/submit`,
+    'POST',
+    body,
+  ));
+}));
+
+server.registerTool('staticx_indexing_check', {
+  title: 'Check index status',
+  description: 'Check index status with SpeedyIndex for one project. Omit urls to check the whole inventory. All engines (google, yandex, bing) support checking.',
+  inputSchema: {
+    project_id: z.union([z.string(), z.number()]).optional().describe('Project ID. Uses STATICX_PROJECT_ID when omitted.'),
+    engine: z.enum(['google', 'yandex', 'bing']).default('google').describe('Search engine to check against.'),
+    urls: z.array(z.string()).optional().describe('Optional list of URLs. Omit to check the whole inventory.'),
+  },
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    openWorldHint: true,
+  },
+}, tool(async (args) => {
+  const body = { engine: args.engine || 'google' };
+
+  if (Array.isArray(args.urls) && args.urls.length > 0) {
+    body.urls = args.urls;
+  }
+
+  return textResult('Index check queued', await jsonRequest(
+    `/projects/${resolveProjectId(args)}/indexing/check`,
+    'POST',
+    body,
+  ));
+}));
+
+server.registerTool('staticx_indexing_tasks', {
+  title: 'List indexing tasks',
+  description: 'List SpeedyIndex tasks (indexer and checker) for one project.',
+  inputSchema: {
+    project_id: z.union([z.string(), z.number()]).optional().describe('Project ID. Uses STATICX_PROJECT_ID when omitted.'),
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: true,
+  },
+}, tool(async (args) => textResult('Indexing tasks', await apiRequest(`/projects/${resolveProjectId(args)}/indexing/tasks`))));
+
+server.registerTool('staticx_indexing_task', {
+  title: 'Get indexing task',
+  description: 'Fetch one SpeedyIndex task and its per-URL report for a project.',
+  inputSchema: {
+    project_id: z.union([z.string(), z.number()]).optional().describe('Project ID. Uses STATICX_PROJECT_ID when omitted.'),
+    task_id: z.union([z.string(), z.number()]).describe('Indexing task ID to fetch.'),
+  },
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: true,
+  },
+}, tool(async (args) => textResult('Indexing task', await apiRequest(
+  `/projects/${resolveProjectId(args)}/indexing/tasks/${encodeURIComponent(String(args.task_id).trim())}`,
 ))));
 
 server.registerTool('staticx_agent_guide', {

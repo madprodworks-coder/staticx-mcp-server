@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
   "name": "io.github.madprodworks-coder/staticx-mcp-server",
   "description": "Deploy and operate versioned StaticX static sites with scoped API tokens.",
-  "version": "1.0.0",
+  "version": "1.1.2",
   "repository": {
     "url": "https://github.com/madprodworks-coder/staticx-mcp-server",
     "source": "github"
@@ -13,7 +13,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "staticx-mcp-server",
-      "version": "1.0.0",
+      "version": "1.1.2",
       "transport": {
         "type": "stdio"
       },
@@ -34,6 +34,12 @@
         {
           "name": "STATICX_PROJECT_ID",
           "description": "Optional default StaticX site ID.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "STATICX_IMPORT_POLL_TIMEOUT_MS",
+          "description": "Optional ZIP import polling timeout in milliseconds.",
           "isRequired": false,
           "isSecret": false
         }
