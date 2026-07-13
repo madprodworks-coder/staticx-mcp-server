@@ -1,6 +1,6 @@
 {
   "name": "staticx-mcp-server",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "mcpName": "io.github.madprodworks-coder/staticx-mcp-server",
   "description": "Official API-token-first MCP server for deploying and operating StaticX static sites.",
   "type": "module",

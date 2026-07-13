@@ -9,7 +9,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import * as z from 'zod/v4';
 
-const SERVER_VERSION = '1.1.3';
+const SERVER_VERSION = '1.1.4';
 const DEFAULT_API_BASE_URL = 'https://staticx.site/api/v1';
 const DEFAULT_HTTP_PORT = 3100;
 const requestToken = new AsyncLocalStorage();
@@ -346,8 +346,9 @@ function agentGuideText() {
     '',
     'Forms:',
     '- Add `data-staticx-form` to an HTML form to have StaticX collect its submissions.',
-    '- An unkeyed form is keyed by its SHAPE (a stable hash of `data-staticx-form-name` + its fields), NOT the page path. A form repeated site-wide (header/footer/floating widget) therefore becomes ONE collection, not one per page. Set `data-staticx-form-name` for a readable label.',
-    '- Use `data-staticx-form-id="my-key"` to pin an exact shared key; use `data-staticx-form-scope="page"` only to force a separate collection per page.',
+    '- ALWAYS give a form a `data-staticx-form-name` (or `data-staticx-form-id`). A form is keyed by explicit id, else by its NAME (readable slug), else by a hash of its field shape. A form repeated site-wide (header/footer/floating widget) then becomes ONE collection, not one per page — correct on the FIRST deploy with no duplicates to clean up.',
+    '- RULE: any form rendered on more than one page (a layout widget) MUST have a name or id; a named form stays one collection even if a field varies per page.',
+    '- Two forms with different names are separate collections. `data-staticx-form-scope="page"` forces a separate collection per page.',
     '- StaticX prunes stale auto-generated collections with zero submissions on deploy; collections that received leads are never deleted.',
     '',
     'SpeedyIndex indexing tools:',

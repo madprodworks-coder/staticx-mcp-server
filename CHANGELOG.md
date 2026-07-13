@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.4 - 2026-07-13
+
+- Form keying is now name-first: a form is keyed by explicit id, else its `data-staticx-form-name` (readable slug), else a field-shape hash. A named form stays ONE collection even if a field varies per page, so a site is duplicate-free on the first deploy. Guide updated with the "any multi-page form needs a name/id" rule. Page labels drop `index.html`.
+
 ## 1.1.3 - 2026-07-13
 
 - Document form keying in the built-in agent guide: an unkeyed `data-staticx-form` is now keyed by its shape (so a site-wide widget is ONE collection, not one per page), `data-staticx-form-name` sets the label, `data-staticx-form-id` pins a key, and `data-staticx-form-scope="page"` forces per-page. Note that StaticX prunes stale zero-submission collections on deploy. Server-side behavior; no tool contract change.
