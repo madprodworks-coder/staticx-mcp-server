@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3 - 2026-07-13
+
+- Document form keying in the built-in agent guide: an unkeyed `data-staticx-form` is now keyed by its shape (so a site-wide widget is ONE collection, not one per page), `data-staticx-form-name` sets the label, `data-staticx-form-id` pins a key, and `data-staticx-form-scope="page"` forces per-page. Note that StaticX prunes stale zero-submission collections on deploy. Server-side behavior; no tool contract change.
+
 ## 1.0.5 - 2026-06-22
 
 - Add `versioning_enabled` to create and deploy tools so agents can start or publish in baseline-only mode when requested.

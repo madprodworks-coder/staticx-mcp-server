@@ -9,7 +9,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
 import * as z from 'zod/v4';
 
-const SERVER_VERSION = '1.1.2';
+const SERVER_VERSION = '1.1.3';
 const DEFAULT_API_BASE_URL = 'https://staticx.site/api/v1';
 const DEFAULT_HTTP_PORT = 3100;
 const requestToken = new AsyncLocalStorage();
@@ -343,6 +343,12 @@ function agentGuideText() {
     '7. If the user asks for DNS Connect, explain that browser approval is required in the StaticX dashboard.',
     '8. If the user asks to move a generated subdomain onto an account publishing domain, direct them to Site Settings > Domain.',
     '9. Return the live URL, deployment mode, custom domain status, or the exact MCP/API error.',
+    '',
+    'Forms:',
+    '- Add `data-staticx-form` to an HTML form to have StaticX collect its submissions.',
+    '- An unkeyed form is keyed by its SHAPE (a stable hash of `data-staticx-form-name` + its fields), NOT the page path. A form repeated site-wide (header/footer/floating widget) therefore becomes ONE collection, not one per page. Set `data-staticx-form-name` for a readable label.',
+    '- Use `data-staticx-form-id="my-key"` to pin an exact shared key; use `data-staticx-form-scope="page"` only to force a separate collection per page.',
+    '- StaticX prunes stale auto-generated collections with zero submissions on deploy; collections that received leads are never deleted.',
     '',
     'SpeedyIndex indexing tools:',
     '- `staticx_indexing_balance` reads token/indexer/checker balance.',
